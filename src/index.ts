@@ -61,10 +61,12 @@ export async function createBeatNet(options: { modelUrl: string; wasmPaths?: str
                 onProgress?.('Decoding beats');
                 const result = decodeDbn(scores);
                 signal?.throwIfAborted();
-                const beatConfidence: number[] = [], downbeatConfidence: number[] = [];
+                const beatConfidence = new Array<number>(frames), downbeatConfidence = new Array<number>(frames);
                 for (let i = 0; i < frames; i++) {
-                    beatConfidence[i] = Math.min(1, scores[2 * i] + scores[2 * i + 1]);
-                    downbeatConfidence[i] = scores[2 * i + 1];
+                    const sIdx = i << 1;
+                    const sum = scores[sIdx] + scores[sIdx + 1];
+                    beatConfidence[i] = sum < 1 ? sum : 1;
+                    downbeatConfidence[i] = scores[sIdx + 1];
                 }
                 const duration = source.sampleCount / SAMPLE_RATE;
                 return { beats: result.beats.filter(time => time < duration), downbeats: result.downbeats.filter(time => time < duration),

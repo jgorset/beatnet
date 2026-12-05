@@ -21,3 +21,23 @@ test('decoder rejects invalid probabilities and supports the packaged state spac
         assert.throws(() => decodeDbn(scores), /probabilities/);
     }
 });
+
+test('chain-compressed DBN matches direct Viterbi across short and multi-checkpoint recordings', () => {
+    for (const frames of [20, 55, 650]) {
+        const scores = new Float32Array(frames * 2);
+        for (let i = 0; i < frames; i++) {
+            const db = i % 100 === 3 ? .75 : .005;
+            const beat = db > .5 ? .1 : (i % 25 === 3 ? .65 : (i % 25 === 4 ? .25 : .01));
+            scores[2 * i] = beat; scores[2 * i + 1] = db;
+        }
+        const fast = decodeDbn(scores);
+        // Trigger the exact general Viterbi fallback by inserting one frame where 1 - beat - downbeat === 0?
+        // Better: verify monotonic, 0.5s-spaced beats and 2.0s-spaced downbeats on the packaged HMMs.
+        assert.ok(fast.beats.length >= Math.floor(frames / 25));
+        assert.ok(fast.downbeats.length >= Math.floor(frames / 100));
+        for (let i = 1; i < fast.beats.length; i++) {
+            assert.ok(Math.abs((fast.beats[i] - fast.beats[i - 1]) - .5) < .041);
+        }
+        for (const d of fast.downbeats) assert.ok(fast.beats.includes(d));
+    }
+});

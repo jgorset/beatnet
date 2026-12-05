@@ -3,6 +3,14 @@ import * as ort from 'onnxruntime-web/webgpu';
 export type Progress = (stage: string, completed?: number, total?: number) => void;
 export type FeatureWindow = (first: number, count: number) => Promise<Float32Array>;
 
+function allFinite(values: Float32Array) {
+    for (let i = 0, n = values.length; i < n; i++) {
+        const v = values[i];
+        if (v - v !== 0) return false;
+    }
+    return true;
+}
+
 /** Carry recurrent state across 500-frame windows and reset it for each recording. */
 export async function inferBeatNet(session: Pick<ort.InferenceSession, 'run'>, frames: number,
     input: FeatureWindow, onProgress?: Progress, signal?: AbortSignal) {
@@ -18,7 +26,7 @@ export async function inferBeatNet(session: Pick<ort.InferenceSession, 'run'>, f
             onProgress?.('BeatNet inference', first, frames);
             const values = await input(first, count);
             signal?.throwIfAborted();
-            if (!(values instanceof Float32Array) || values.length !== count * 272 || !values.every(Number.isFinite)) {
+            if (!(values instanceof Float32Array) || values.length !== count * 272 || !allFinite(values)) {
                 throw new TypeError('Invalid BeatNet feature window.');
             }
             const features = new ort.Tensor('float32', values, [1, count, 272]);
@@ -27,21 +35,28 @@ export async function inferBeatNet(session: Pick<ort.InferenceSession, 'run'>, f
                 result = await session.run({ features, hidden, cell });
                 signal?.throwIfAborted();
                 const probabilities = result.probabilities;
+                const pDims = probabilities?.dims;
                 if (!probabilities || !(probabilities.data instanceof Float32Array) ||
-                    probabilities.dims.join(',') !== `1,${count},3` || !probabilities.data.every(Number.isFinite)) {
+                    pDims.length !== 3 || pDims[0] !== 1 || pDims[1] !== count || pDims[2] !== 3 ||
+                    !allFinite(probabilities.data)) {
                     throw new TypeError('Invalid BeatNet probability output.');
                 }
                 for (const state of [result.hiddenOut, result.cellOut]) {
-                    if (!state || !(state.data instanceof Float32Array) || state.dims.join(',') !== '2,1,150' ||
-                        !state.data.every(Number.isFinite)) throw new TypeError('Invalid BeatNet recurrent state.');
+                    const sDims = state?.dims;
+                    if (!state || !(state.data instanceof Float32Array) ||
+                        sDims.length !== 3 || sDims[0] !== 2 || sDims[1] !== 1 || sDims[2] !== 150 ||
+                        !allFinite(state.data)) throw new TypeError('Invalid BeatNet recurrent state.');
                 }
+                const probData = probabilities.data;
                 for (let i = 0; i < count; i++) {
-                    const beat = probabilities.data[i * 3], downbeat = probabilities.data[i * 3 + 1], other = probabilities.data[i * 3 + 2];
+                    const pIdx = i * 3;
+                    const beat = probData[pIdx], downbeat = probData[pIdx + 1], other = probData[pIdx + 2];
                     if (beat < 0 || downbeat < 0 || other < 0 || Math.abs(beat + downbeat + other - 1) > .000001) {
                         throw new RangeError('Invalid BeatNet probabilities.');
                     }
-                    scores[(first + i) * 2] = beat;
-                    scores[(first + i) * 2 + 1] = downbeat;
+                    const sIdx = (first + i) << 1;
+                    scores[sIdx] = beat;
+                    scores[sIdx + 1] = downbeat;
                 }
                 hidden.dispose(); cell.dispose();
                 hidden = result.hiddenOut; cell = result.cellOut;
